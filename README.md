@@ -222,9 +222,43 @@ This allows you to browse topics, monitor consumer groups, and inspect CDC messa
 
 ## Data Model
 
-**Source (MySQL):** `products`, `orders`, `order_items` — a simple e-commerce schema.
+### Source Tables (MySQL — `demo` database)
 
-**Target (ClickHouse):** Uses `ReplacingMergeTree` with soft deletes (`is_deleted` flag) to handle CDC updates/deletes. Daily sales metrics use `AggregatingMergeTree` with aggregate functions (`sumState`, `avgState`).
+| Table | Description | Key Columns |
+|-------|-------------|-------------|
+| `products` | Product catalog | `id`, `name`, `description`, `price`, `cost_price` |
+| `orders` | Customer orders | `id`, `customer_name`, `status` (pending/completed/canceled), `total_amount` |
+| `order_items` | Line items per order | `id`, `order_id` → orders, `product_id` → products, `quantity`, `price`, `cost_price` |
+
+### ClickHouse — `kafka_tables` database
+
+Raw CDC messages consumed directly from Kafka using the **Kafka Engine**. These are transient tables — data is read once and forwarded via materialized views.
+
+| Table | Kafka Topic | Description |
+|-------|-------------|-------------|
+| `products` | `demo_db_master.demo.products` | Raw Debezium CDC events for products |
+| `orders` | `demo_db_master.demo.orders` | Raw Debezium CDC events for orders |
+| `order_items` | `demo_db_master.demo.order_items` | Raw Debezium CDC events for order items |
+
+### ClickHouse — `demo_tables` database (Path A: Batch)
+
+| Table | Engine | Description |
+|-------|--------|-------------|
+| `products` | `ReplacingMergeTree` | Deduplicated product data with `is_deleted` flag for CDC deletes |
+| `orders` | `ReplacingMergeTree` | Deduplicated order data, versioned by `updated_at` |
+| `order_items` | `ReplacingMergeTree` | Deduplicated order items, versioned by `updated_at` |
+| `daily_sales_stats` | `AggregatingMergeTree` | Aggregated daily metrics: total orders, revenue, cost, profit, avg order value. Uses `sumState`/`avgState` for incremental aggregation |
+
+Materialized views (`materialized_products`, `materialized_orders`, `materialized_order_items`) transform CDC events from `kafka_tables` into the final `demo_tables`, handling inserts, updates, and deletes.
+
+### ClickHouse — `demo_tables` database (Path B: Flink)
+
+| Table | Engine | Description |
+|-------|--------|-------------|
+| `products_flink` | `ReplacingMergeTree` | Products sinked by Flink directly from Kafka |
+| `orders_flink` | `ReplacingMergeTree` | Orders sinked by Flink directly from Kafka |
+| `order_items_flink` | `ReplacingMergeTree` | Order items sinked by Flink directly from Kafka |
+| `daily_sales_stats_flink` | `MergeTree` | Daily metrics computed by Flink using tumbling window aggregation |
 
 ## Stopping the Stack
 
